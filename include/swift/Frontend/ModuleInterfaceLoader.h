@@ -502,6 +502,7 @@ public:
   bool strictImplicitModuleContext = false;
   CompilerDebuggingOptions compilerDebuggingOptions;
   std::string mainExecutablePath;
+  std::vector<ModuleInterfaceBuild> enclosingInterfaceBuilds;
 
   ModuleInterfaceLoaderOptions(const FrontendOptions &Opts,
                                bool inheritDebuggingOpts = false);

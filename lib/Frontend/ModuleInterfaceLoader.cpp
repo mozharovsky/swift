@@ -1091,6 +1091,26 @@ class ModuleInterfaceLoaderImpl {
     return false;
   }
 
+  /// Emits an error that names the cycle if an enclosing compiler instance is
+  /// already building the module at \p outputPath.
+  ///
+  /// \returns true if there is a cycle.
+  bool diagnoseInterfaceCycle(StringRef outputPath) {
+    auto &builds = Opts.enclosingInterfaceBuilds;
+    auto start = llvm::find_if(builds, [&](const ModuleInterfaceBuild &build) {
+      return build.OutputPath == outputPath;
+    });
+    if (start == builds.end())
+      return false;
+
+    std::string cycle;
+    for (auto &build : llvm::make_range(start, builds.end()))
+      cycle += build.ModuleName + ".swiftinterface -> ";
+    cycle += start->ModuleName + ".swiftinterface";
+    diags.diagnose(diagnosticLoc, diag::module_interface_cycle, cycle);
+    return true;
+  }
+
   /// Looks up the best module to load for a given interface, and returns a
   /// buffer of the module's contents. Also reports the module's dependencies
   /// to the parent \c dependencyTracker if it came from the cache, or was built
@@ -1162,6 +1182,10 @@ class ModuleInterfaceLoaderImpl {
     if (Opts.disableBuildingInterface) {
       return std::make_error_code(std::errc::not_supported);
     }
+    // An enclosing build of the same module holds the lock and waits for this
+    // one, so the lock would never be released.
+    if (diagnoseInterfaceCycle(cachedOutputPath))
+      return std::make_error_code(std::errc::not_supported);
 
     std::unique_ptr<llvm::MemoryBuffer> moduleBuffer;
 
@@ -1296,7 +1320,8 @@ ModuleInterfaceLoaderOptions::ModuleInterfaceLoaderOptions(
       downgradeInterfaceVerificationError(
           Opts.DowngradeInterfaceVerificationError),
       strictImplicitModuleContext(Opts.StrictImplicitModuleContext),
-      mainExecutablePath(Opts.MainExecutablePath) {
+      mainExecutablePath(Opts.MainExecutablePath),
+      enclosingInterfaceBuilds(Opts.EnclosingInterfaceBuilds) {
   if (inheritDebuggingOpts) {
     compilerDebuggingOptions = Opts.CompilerDebuggingOpts;
   }
@@ -1901,6 +1926,7 @@ InterfaceSubContextDelegateImpl::InterfaceSubContextDelegateImpl(
   SubFEOpts.StrictImplicitModuleContext =
       LoaderOpts.strictImplicitModuleContext;
   SubFEOpts.CompilerDebuggingOpts = LoaderOpts.compilerDebuggingOptions;
+  SubFEOpts.EnclosingInterfaceBuilds = LoaderOpts.enclosingInterfaceBuilds;
   if (!moduleCachePath.empty()) {
     genericSubInvocation.setClangModuleCachePath(moduleCachePath);
   }
@@ -2192,6 +2218,8 @@ InterfaceSubContextDelegateImpl::runInSubCompilerInstance(StringRef moduleName,
   if (outputPath.empty()) {
     outputPath = resolvedOutputPath.outputPath;
   }
+  subInvocation.getFrontendOptions().EnclosingInterfaceBuilds.push_back(
+      {moduleName.str(), outputPath.str()});
 
   // Configure the outputs in front-end options. There must be an equal number of
   // inputs and outputs.

@@ -50,6 +50,15 @@ struct CompilerDebuggingOptions {
 
 };
 
+/// A module that a compiler instance is building from its interface.
+struct ModuleInterfaceBuild {
+  std::string ModuleName;
+
+  /// The path of the .swiftmodule file. It identifies the build, because it
+  /// depends on the interface, the target, and the options.
+  std::string OutputPath;
+};
+
 /// Options for controlling the behavior of the frontend.
 class FrontendOptions {
   friend class ArgsToFrontendOptionsConverter;
@@ -384,6 +393,10 @@ public:
 
   /// Is this frontend configuration of an interface dependency scan sub-invocation
   bool DependencyScanningSubInvocation = false;
+
+  /// The module interface builds that this compiler instance is a part of,
+  /// outermost first. Empty unless the instance builds an interface.
+  std::vector<ModuleInterfaceBuild> EnclosingInterfaceBuilds;
 
   /// When performing a dependency scanning action, only identify and output all imports
   /// of the main Swift module's source files.

@@ -517,6 +517,9 @@ ERROR(error_creating_remark_serializer,none,
 ERROR(invalid_can_import_module_version,none,
       "invalid version passed to -module-can-import-version: '%0'", (StringRef))
 
+ERROR(module_interface_cycle,Fatal,
+      "module dependency cycle: '%0'", (StringRef))
+
 REMARK(interface_file_lock_failure,none,
       "building module interface without lock file", ())
 
