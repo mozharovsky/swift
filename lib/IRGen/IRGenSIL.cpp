@@ -4963,8 +4963,13 @@ static void emitReturnInst(IRGenSILFunction &IGF,
     auto swiftCCReturn = funcLang == SILFunctionLanguage::Swift;
     assert(swiftCCReturn ||
            funcLang == SILFunctionLanguage::C && "Need to handle all cases");
+    auto directResultOffset =
+        swiftCCReturn ? Size(0)
+                      : getDirectResultOffset(
+                            IGF.IGM.getSignature(fnType).getForeignInfo());
     IGF.emitScalarReturn(resultTy, funcResultType, result, swiftCCReturn,
-                         /*isOutlined=*/false, mayPeepholeLoad, funcErrorType);
+                         /*isOutlined=*/false, mayPeepholeLoad, funcErrorType,
+                         directResultOffset);
   }
 }
 

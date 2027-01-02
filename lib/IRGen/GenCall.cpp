@@ -2932,6 +2932,40 @@ irgen::getCoroFunctionValues(IRGenFunction &IGF,
   return {fn, size, typeID};
 }
 
+Size irgen::getDirectResultOffset(const ForeignFunctionInfo &info) {
+  if (!info.ClangInfo || !info.ClangInfo->getReturnInfo().isDirect())
+    return Size(0);
+  return Size(info.ClangInfo->getReturnInfo().getDirectOffset());
+}
+
+/// Allocate memory with the layout of a C type for the part of a value that a C
+/// function returns directly.
+///
+/// The part can be larger than the rest of the struct. A store can copy the
+/// struct as a whole, so the memory has the alignment of the struct.
+static StackAddress allocateForDirectResult(IRGenFunction &IGF,
+                                            const FixedTypeInfo &structTI,
+                                            llvm::Type *type, Size offset,
+                                            const llvm::Twine &name) {
+  auto &DL = IGF.IGM.DataLayout;
+  Size size = std::max(structTI.getFixedSize(),
+                       offset + Size(DL.getTypeAllocSize(type)));
+  Alignment alignment = std::max(structTI.getFixedAlignment(),
+                                 Alignment(DL.getABITypeAlign(type).value()));
+  return IGF.emitStaticAlloca(
+      llvm::ArrayType::get(IGF.IGM.Int8Ty, size.getValue()), size, alignment,
+      name);
+}
+
+/// Find the part that a C function returns directly in this memory.
+static Address projectDirectResult(IRGenFunction &IGF, Address address,
+                                   Size offset, llvm::Type *type) {
+  if (!offset.isZero())
+    address = IGF.Builder.CreateConstByteArrayGEP(
+        IGF.Builder.CreateElementBitCast(address, IGF.IGM.Int8Ty), offset);
+  return IGF.Builder.CreateElementBitCast(address, type);
+}
+
 namespace {
 
 class SyncCallEmission final : public CallEmission {
@@ -3253,6 +3287,31 @@ public:
     if (expectedNativeResultType->isVoidTy())
       return;
     if (result->getType() != expectedNativeResultType) {
+      // The type that Clang returns has the layout of the C type. The
+      // components of the native convention leave out the padding between the
+      // fields, so a struct of them can put a field at another offset. Load the
+      // fields from the layout of the C type instead.
+      if (origFnType->getLanguage() == SILFunctionLanguage::C &&
+          isa<llvm::StructType>(expectedNativeResultType)) {
+        auto &resultTI = cast<FixedTypeInfo>(IGF.IGM.getTypeInfo(resultType));
+        auto offset = getDirectResultOffset(getCallee().getForeignInfo());
+        auto temporary =
+            allocateForDirectResult(IGF, resultTI, result->getType(), offset,
+                                    result->getName() + ".coercion");
+        IGF.Builder.CreateStore(result,
+                                projectDirectResult(IGF, temporary.getAddress(),
+                                                    offset, result->getType()));
+        auto address = IGF.Builder.CreateElementBitCast(
+            temporary.getAddress(), resultTI.getStorageType());
+        if (convertDirectToIndirectReturn) {
+          IGF.Builder.CreateMemCpy(indirectReturnAddress, address,
+                                   resultTI.getFixedSize());
+        } else {
+          cast<LoadableTypeInfo>(resultTI).loadAsTake(IGF, address, out);
+        }
+        IGF.emitDeallocateStaticAlloca(temporary);
+        return;
+      }
       result =
           IGF.coerceValue(result, expectedNativeResultType, IGF.IGM.DataLayout);
     }
@@ -6458,7 +6517,8 @@ Explosion IRGenFunction::coerceValueTo(SILType fromTy, Explosion &from,
 void IRGenFunction::emitScalarReturn(SILType returnResultType,
                                      SILType funcResultType, Explosion &result,
                                      bool isSwiftCCReturn, bool isOutlined,
-                                     bool mayPeepholeLoad, SILType errorType) {
+                                     bool mayPeepholeLoad, SILType errorType,
+                                     Size directResultOffset) {
   bool mayReturnErrorDirectly = false;
   if (errorType) {
     auto &errorTI = IGM.getTypeInfo(errorType);
@@ -6551,9 +6611,26 @@ void IRGenFunction::emitScalarReturn(SILType returnResultType,
     return;
   }
 
-  auto &resultTI = IGM.getTypeInfo(returnResultType);
+  auto &resultTI = cast<LoadableTypeInfo>(IGM.getTypeInfo(returnResultType));
   auto schema = resultTI.getSchema();
   auto *bodyType = schema.getScalarResultType(IGM);
+
+  if (ABIType != bodyType) {
+    // A struct of the scalars can put a field at another offset than the C
+    // type, because it leaves out the padding between the fields. Store the
+    // value with its own layout.
+    auto temporary = allocateForDirectResult(
+        *this, resultTI, ABIType, directResultOffset, "result.coercion");
+    resultTI.initialize(*this, result,
+                        Builder.CreateElementBitCast(temporary.getAddress(),
+                                                     resultTI.getStorageType()),
+                        isOutlined);
+    auto *returned = Builder.CreateLoad(projectDirectResult(
+        *this, temporary.getAddress(), directResultOffset, ABIType));
+    emitDeallocateStaticAlloca(temporary);
+    Builder.CreateRet(returned);
+    return;
+  }
 
   // Multiple return values are returned as a struct.
   assert(cast<llvm::StructType>(bodyType)->getNumElements() == result.size());
@@ -6562,9 +6639,6 @@ void IRGenFunction::emitScalarReturn(SILType returnResultType,
     llvm::Value *elt = result.claimNext();
     resultAgg = Builder.CreateInsertValue(resultAgg, elt, i);
   }
-
-  if (ABIType != bodyType)
-    resultAgg = coerceValue(resultAgg, ABIType, IGM.DataLayout);
 
   Builder.CreateRet(resultAgg);
 }

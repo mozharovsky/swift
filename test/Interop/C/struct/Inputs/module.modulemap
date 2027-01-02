@@ -34,3 +34,7 @@ module OpaquePointerImport {
 module OpaquePointerImportAPINotes {
   header "opaque-pointer-import-apinotes.h"
 }
+
+module ReturnPaddedStruct {
+  header "return-padded-struct.h"
+}

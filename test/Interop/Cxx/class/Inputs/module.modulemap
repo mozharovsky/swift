@@ -220,3 +220,8 @@ module StaticFactoryAsInitGeneric {
   header "static-factory-as-init-generic.h"
   requires cplusplus
 }
+
+module ReturnsPaddedClass {
+  header "returns-padded-class.h"
+  requires cplusplus
+}

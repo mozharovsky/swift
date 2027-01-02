@@ -196,6 +196,11 @@ namespace irgen {
                                    llvm::Type *toTy,
                                    const llvm::Twine &basename);
 
+  /// The offset of the part of a struct that a C function returns directly.
+  ///
+  /// Clang does not return the start of a struct if it is only padding.
+  Size getDirectResultOffset(const ForeignFunctionInfo &info);
+
   void extractScalarResults(IRGenFunction &IGF, llvm::Type *bodyType,
                             llvm::Value *call, Explosion &out);
 
