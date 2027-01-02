@@ -291,6 +291,10 @@ EnumPayload EnumPayload::load(IRGenFunction &IGF, Address address,
   return result;
 }
 
+/// The number of adjacent zero elements from which a payload store clears them
+/// with one memset instead of a store for each element.
+static constexpr unsigned MinZeroElementsForMemSet = 16;
+
 void EnumPayload::store(IRGenFunction &IGF, Address address) const {
   if (PayloadValues.empty())
     return;
@@ -301,15 +305,43 @@ void EnumPayload::store(IRGenFunction &IGF, Address address) const {
   if (PayloadValues.size() == 1) {
     IGF.Builder.CreateStore(forcePayloadValue(PayloadValues.front()), address);
     return;
-  } else {
-    Size offset(0);
-    for (unsigned i : indices(PayloadValues)) {
-      auto &value = PayloadValues[i];
+  }
+
+  auto &DL = IGF.IGM.DataLayout;
+  unsigned count = PayloadValues.size();
+  Size offset(0);
+  for (unsigned i = 0; i != count;) {
+    // Measure the run of zero elements that starts here.
+    unsigned runEnd = i;
+    Size nextOffset = offset;
+    Size runSize(0);
+    while (runEnd != count) {
+      auto *value = forcePayloadValue(PayloadValues[runEnd]);
+      auto *constant = dyn_cast<llvm::Constant>(value);
+      if (!constant || !constant->isNullValue())
+        break;
+      runSize =
+          nextOffset - offset + Size(DL.getTypeStoreSize(value->getType()));
+      nextOffset += Size(DL.getTypeAllocSize(value->getType()));
+      ++runEnd;
+    }
+
+    // An empty case of a large enum is mostly zeros. Optimizing one store for
+    // each of its words can take time that is quadratic in the payload size.
+    if (runEnd - i >= MinZeroElementsForMemSet) {
+      auto run = IGF.Builder.CreateStructGEP(address, i, offset);
+      IGF.Builder.CreateMemSet(run, IGF.Builder.getInt8(0), runSize);
+      i = runEnd;
+      offset = nextOffset;
+      continue;
+    }
+
+    // Store the short run and the element that ended it.
+    for (unsigned end = std::min(runEnd + 1, count); i != end; ++i) {
+      auto *value = forcePayloadValue(PayloadValues[i]);
       auto member = IGF.Builder.CreateStructGEP(address, i, offset);
-      auto valueToStore = forcePayloadValue(value);
-      IGF.Builder.CreateStore(valueToStore, member);
-      offset += Size(IGF.IGM.DataLayout
-                       .getTypeAllocSize(valueToStore->getType()));
+      IGF.Builder.CreateStore(value, member);
+      offset += Size(DL.getTypeAllocSize(value->getType()));
     }
   }
 }

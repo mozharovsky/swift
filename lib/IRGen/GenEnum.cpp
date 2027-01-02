@@ -7908,10 +7908,17 @@ llvm::Constant *IRGenModule::getOrCreateOutlinedDestructiveProjectDataForLoad(
 
 bool irgen::shouldOutlineEnumValueOperation(const TypeInfo &TI,
                                             IRGenModule &IGM) {
-  if (!isa<LoadableTypeInfo>(TI))
-    return false;
-  auto &nativeSchemaOrigParam = TI.nativeParameterValueSchema(IGM);
-  return nativeSchemaOrigParam.size() > 15;
+  constexpr unsigned maxInlineWords = 15;
+  if (isa<LoadableTypeInfo>(TI)) {
+    auto &nativeSchemaOrigParam = TI.nativeParameterValueSchema(IGM);
+    return nativeSchemaOrigParam.size() > maxInlineWords;
+  }
+
+  // A value that is not loadable has no schema for parameters. Its enum
+  // operations would still load a fixed-size payload word by word.
+  auto *fixedTI = dyn_cast<FixedTypeInfo>(&TI);
+  return fixedTI &&
+         fixedTI->getFixedSize() > IGM.getPointerSize() * maxInlineWords;
 }
 
 Address irgen::emitDestructiveProjectEnumAddressForLoad(IRGenFunction &IGF,
